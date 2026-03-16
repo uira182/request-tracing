@@ -1,0 +1,114 @@
+services:
+  mongo:
+    image: mongo:7
+    container_name: mongo
+    environment:
+      - MONGO_INITDB_DATABASE=saas_tracing_example
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+      - ./mongo/init:/docker-entrypoint-initdb.d:ro
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    container_name: jaeger
+    ports:
+      - "16686:16686"
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+      - METRICS_STORAGE_TYPE=prometheus
+      - PROMETHEUS_SERVER_URL=http://prometheus:9090
+      - PROMETHEUS_QUERY_SUPPORT_SPANMETRICS_CONNECTOR=true
+      - PROMETHEUS_QUERY_NORMALIZE_CALLS=true
+      - PROMETHEUS_QUERY_NORMALIZE_DURATION=true
+    depends_on:
+      - prometheus
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.110.0
+    container_name: otel-collector
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    volumes:
+      - ./otel/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
+    ports:
+      - "4318:4318"
+      - "8889:8889"
+    depends_on:
+      - jaeger
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  auth-api:
+    build: ./auth-api
+    container_name: auth-api
+    environment:
+      - MONGO_URI=mongodb://mongo:27017
+      - MONGO_DB=saas_tracing_example
+      - AUTH_SECRET_KEY=super-secret-key-change-me
+      - AUTH_TOKEN_EXPIRES_MINUTES=60
+      - SERVICE_NAME=auth-api
+      - OTEL_SERVICE_NAME=auth-api
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+      - OTEL_TRACES_EXPORTER=otlp
+      - OTEL_METRICS_EXPORTER=none
+      - OTEL_LOGS_EXPORTER=none
+    depends_on:
+      - mongo
+      - otel-collector
+    ports:
+      - "8001:8000"
+
+  products-api:
+    build: ./products-api
+    container_name: products-api
+    environment:
+      - MONGO_URI=mongodb://mongo:27017
+      - MONGO_DB=saas_tracing_example
+      - AUTH_SECRET_KEY=super-secret-key-change-me
+      - SERVICE_NAME=products-api
+      - REDIS_URL=redis://redis:6379/0
+      - CACHE_TTL_SECONDS=30
+      - OTEL_SERVICE_NAME=products-api
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+      - OTEL_TRACES_EXPORTER=otlp
+      - OTEL_METRICS_EXPORTER=none
+      - OTEL_LOGS_EXPORTER=none
+    depends_on:
+      - mongo
+      - redis
+      - otel-collector
+    ports:
+      - "8002:8000"
+
+  frontend:
+    build: ./frontend
+    container_name: frontend
+    environment:
+      - VITE_AUTH_API_URL=http://auth-api:8000
+      - VITE_PRODUCTS_API_URL=http://products-api:8000
+    depends_on:
+      - auth-api
+      - products-api
+    ports:
+      - "3000:3000"
+
+volumes:
+  mongo_data:
+
